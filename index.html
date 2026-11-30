@@ -118,7 +118,9 @@ const sfx={
 };
 
 /* ====== 背景音樂：戰鼓＋低音＋嗩吶式旋律，速度隨階段加快 ====== */
-const MUS={on:false,next:0,step:0,timer:null,nb:null};
+const MUS={on:false,next:0,step:0,timer:null,nb:null,bus:null};
+function musOut(){if(!MUS.bus){MUS.bus=ac.createGain();MUS.bus.gain.value=1;MUS.bus.connect(ac.destination)}return MUS.bus}
+function musVol(v){if(ac){const g=musOut().gain;g.cancelScheduledValues(ac.currentTime);g.setTargetAtTime(v,ac.currentTime,.12)}}
 const mf=m=>440*Math.pow(2,(m-69)/12);
 function mtone(f,t0,d,type,v,slide,lp){
   const o=ac.createOscillator(),g=ac.createGain();
@@ -127,7 +129,7 @@ function mtone(f,t0,d,type,v,slide,lp){
   g.gain.setValueAtTime(.0001,t0);g.gain.linearRampToValueAtTime(v,t0+.008);g.gain.exponentialRampToValueAtTime(.0001,t0+d);
   let n=o;
   if(lp){const fl=ac.createBiquadFilter();fl.type='lowpass';fl.frequency.value=lp;o.connect(fl);n=fl}
-  n.connect(g);g.connect(ac.destination);o.start(t0);o.stop(t0+d+.02);
+  n.connect(g);g.connect(musOut());o.start(t0);o.stop(t0+d+.02);
 }
 function mnoise(t0,d,v,hp){
   if(!MUS.nb){
@@ -137,7 +139,7 @@ function mnoise(t0,d,v,hp){
   const s=ac.createBufferSource();s.buffer=MUS.nb;
   const f=ac.createBiquadFilter();f.type='highpass';f.frequency.value=hp;
   const g=ac.createGain();g.gain.setValueAtTime(v,t0);g.gain.exponentialRampToValueAtTime(.0001,t0+d);
-  s.connect(f);f.connect(g);g.connect(ac.destination);s.start(t0,Math.random()*.5);s.stop(t0+d+.02);
+  s.connect(f);f.connect(g);g.connect(musOut());s.start(t0,Math.random()*.5);s.stop(t0+d+.02);
 }
 const M_ROOT=[33,33,29,28];                       // A A F E：帶有緊張感的下行
 const M_MEL=[[0,76,4],[4,74,2],[6,72,2],[8,69,6],[14,72,2],[16,76,4],[20,79,4],[24,76,4],[28,74,4],
@@ -674,7 +676,7 @@ function reset(){
   Object.assign(boss,{on:false,dead:false,dieT:0,x:-140,dir:1,hp:CFG.bossHP,hit:0,nb:1.2});
   bonusUnlocked=false;bonusPlayed=false;loseNight=false;bats=[];rings=[];flashes=[];lp=null;nEnding=false;BTN.y=404;ns.caught=0;ns.timeout=0;ns.incomplete=0;
 }
-function startGame(){reset();state='play';musStop();musStart()}
+function startGame(){ttsStop();reset();state='play';musStop();musStart()}
 function startBonusTest(){reset();bonusUnlocked=true;state='play';enterStory()}
 
 function planeSpeed(p){
@@ -1597,6 +1599,36 @@ const ns={caught:0,timeout:0,incomplete:0,boss:0};
 let nboss=null,nbDead=false;
 const STORY_BTN={x:110,y:588,w:180,h:44};
 const nClouds=[];
+/* ====== 故事語音（Web Speech API，瀏覽器內建中文語音）：語音 80%、背景音樂降為 20% ====== */
+const TTS={ok:typeof speechSynthesis!=='undefined'&&typeof SpeechSynthesisUtterance!=='undefined',voice:null,tok:0,speaking:false,timer:null};
+function ttsPick(){
+  if(!TTS.ok)return;
+  const vs=speechSynthesis.getVoices().filter(v=>/zh|cmn|chinese/i.test(v.lang+' '+v.name));
+  TTS.voice=vs.find(v=>/TW|Hant/i.test(v.lang))||vs.find(v=>/TW|台灣|Taiwan/i.test(v.name))||vs[0]||null;
+}
+if(TTS.ok){ttsPick();try{speechSynthesis.addEventListener('voiceschanged',ttsPick)}catch(e){speechSynthesis.onvoiceschanged=ttsPick}}
+function ttsStop(){
+  TTS.tok++;clearTimeout(TTS.timer);
+  if(TTS.ok){try{speechSynthesis.cancel()}catch(e){}}
+  if(TTS.speaking){TTS.speaking=false;musVol(1)}
+}
+function ttsStory(text){
+  ttsStop();
+  if(!TTS.ok||muted)return;
+  if(!TTS.voice)ttsPick();
+  if(!TTS.voice)return;                                  // 裝置沒有中文語音：靜默略過，不影響遊戲
+  const tok=TTS.tok,parts=text.match(/[^。]+。?/g)||[text];  // 分句送出，避免長文在部分瀏覽器念到一半中斷
+  let i=0;
+  const next=()=>{
+    if(tok!==TTS.tok)return;
+    if(i>=parts.length){TTS.speaking=false;musVol(1);return}
+    const u=new SpeechSynthesisUtterance(parts[i++]);
+    u.voice=TTS.voice;u.lang=TTS.voice.lang||'zh-TW';u.volume=.8;u.rate=.9;u.pitch=1;
+    u.onend=next;u.onerror=()=>{if(tok===TTS.tok)next()};
+    speechSynthesis.speak(u);
+  };
+  TTS.timer=setTimeout(()=>{if(tok!==TTS.tok||state!=='story')return;TTS.speaking=true;musVol(.2);next()},500);
+}
 const STORY_TEXT='相傳很久以前在後庄有夜婆精作亂，地方苦不堪言，萬丹媽出手後，夜婆精趁亂逃跑到現在的新庄仔，無奈夜婆精率領了太多山精野怪，新興宮上帝公也制服不了，只好請出萬丹媽再次趕跑夜婆精，這次夜婆精跑到了竹田頓物庄一帶作怪，只好第三次請出萬丹媽，這次總算徹底收服了夜婆精。從此竹田一帶的人也對萬丹媽敬佩萬分，一起加入了萬丹媽的三十六庄頭香境中。';
 const STORY_CPS=26;                       // 故事逐字顯示速度（字／秒），點一下可跳過
 let storyLinesCache=null;
@@ -2086,6 +2118,7 @@ function endLoop(){
   lp=null;
 }
 function startNight(){
+  ttsStop();
   state='night';t=0;bats=[];rings=[];flashes=[];lp=null;nSpawn=.4;nPhase2=false;nEnding=false;nEndT=0;
   parts=[];floaters=[];announce=2.4;annMsg=['收服夜婆精！','在牠消失前，用手指畫圈圈住牠'];
   ns.caught=0;ns.timeout=0;ns.incomplete=0;ns.boss=0;nSlot=0;nboss=null;nbDead=false;
@@ -2095,7 +2128,7 @@ function enterStory(){
   state='story';storyPage=0;storyT=0;paused=false;
   bombs=[];charms=[];parts=[];floaters=[];trail=[];fxBooms=[];bgBooms=[];decorBombs=[];
   cake=null;cakeG=null;eater=null;boss.on=false;flash=0;
-  initNightAssets();musStop();musStart();sfx.egg();
+  initNightAssets();musStop();musStart();sfx.egg();ttsStory(STORY_TEXT);
 }
 function endNight(){
   bonusPlayed=true;bats=[];lp=null;nboss=null;
@@ -2315,13 +2348,13 @@ cv.addEventListener('pointerdown',e=>{
   linkDown=linkAt(pos(e));if(linkDown)return;
   try{cv.setPointerCapture(e.pointerId)}catch(_){}
   const p=pos(e);
-  if(p.x>=358&&p.y<40){muted=!muted;return}
+  if(p.x>=358&&p.y<40){muted=!muted;if(muted)ttsStop();return}
   if((state==='play'||state==='night')&&p.x>=322&&p.x<358&&p.y<40){togglePause();return}
   if(state==='title'){if(CFG.testButton&&inRect(p,TESTBTN)){startBonusTest();return}
     if(!wasRunning){musStart();return}      // 瀏覽器需先互動才能出聲：第一次點擊先開啟標題音樂
     startGame();ptrs.set(e.pointerId,{x:p.x,y:p.y,dx:0,dy:0});return}
   if(state==='story'){
-    if(storyPage===0){if(storyDone()){storyPage=1;storyT=0}else storyT=1e4}
+    if(storyPage===0){if(storyDone()){storyPage=1;storyT=0;ttsStop()}else storyT=1e4}
     else if(storyT>.5&&inRect(p,STORY_BTN))startNight();
     return;
   }
@@ -2365,7 +2398,7 @@ document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'||e.key==='p'||e.key==='P'||e.key===' '){e.preventDefault();togglePause()}
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(state==='play'||state==='night')&&!paused)togglePause()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)ttsStop();if(document.hidden&&(state==='play'||state==='night')&&!paused)togglePause()});
 
 /* ====== 主迴圈 ====== */
 let last=0;
