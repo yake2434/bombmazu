@@ -631,7 +631,7 @@ function buildScenes(){
 }
 
 /* ====== 遊戲狀態 ====== */
-let state='title',paused=false;
+let state='title',paused=false,titleTapped=false;
 let clock=0,t=0,score=100,phase2=false,announce=0,endT=0,loseT=0,fwT=0;
 let bombs=[],charms=[],parts=[],floaters=[],trail=[],bgBooms=[],fxBooms=[],villagers=[];
 const planes=[
@@ -1412,7 +1412,7 @@ function drawTitle(){
     else{R('#ffd24a',54,y-12,24,24);R('#2b0f0a',56,y-10,20,20);R('#ffd24a',65,y-7,2,8);R('#ffd24a',65,y,6,2)}
     txt(L[i][1],96,y,15,'#fff3d0','left','#1a0606',4);
   }
-  if(Math.floor(clock*2)%2)txt(ac&&ac.state==='running'?'— 點擊畫面開始 —':'— 點擊畫面開啟音樂 —',200,552,22,'#fff','center','#7a1010',6);
+  if(Math.floor(clock*2)%2)txt((ac&&ac.state==='running')||titleTapped?'— 點擊畫面開始 —':'— 點擊畫面開啟音樂 —',200,552,22,'#fff','center','#7a1010',6);
   if(CFG.testButton){
     R('#1a0a28',TESTBTN.x-2,TESTBTN.y-2,TESTBTN.w+4,TESTBTN.h+4);R('#7a48a8',TESTBTN.x,TESTBTN.y,TESTBTN.w,TESTBTN.h);
     R('#4a2868',TESTBTN.x,TESTBTN.y+TESTBTN.h-4,TESTBTN.w,4);
@@ -1612,22 +1612,33 @@ function ttsStop(){
   if(TTS.ok){try{speechSynthesis.cancel()}catch(e){}}
   if(TTS.speaking){TTS.speaking=false;musVol(1)}
 }
+function ttsChunks(text){                                // 以標點分句，再合併成 30 字內的短段（Chrome 的網路語音念太長會中斷）
+  const out=[];let cur='';
+  for(const m of (text.match(/[^，。、；！？]+[，。、；！？]?/g)||[text])){
+    if(cur&&(cur+m).length>30){out.push(cur);cur=m}else cur+=m;
+  }
+  if(cur)out.push(cur);return out;
+}
+const ttsKeep=[];                                        // 保留 utterance 參考，避免 Chrome 提早回收而中斷
 function ttsStory(text){
   ttsStop();
   if(!TTS.ok||muted)return;
-  if(!TTS.voice)ttsPick();
-  if(!TTS.voice)return;                                  // 裝置沒有中文語音：靜默略過，不影響遊戲
-  const tok=TTS.tok,parts=text.match(/[^。]+。?/g)||[text];  // 分句送出，避免長文在部分瀏覽器念到一半中斷
+  const tok=TTS.tok,parts=ttsChunks(text);
   let i=0;
   const next=()=>{
     if(tok!==TTS.tok)return;
-    if(i>=parts.length){TTS.speaking=false;musVol(1);return}
+    if(i>=parts.length){TTS.speaking=false;musVol(1);ttsKeep.length=0;return}
     const u=new SpeechSynthesisUtterance(parts[i++]);
-    u.voice=TTS.voice;u.lang=TTS.voice.lang||'zh-TW';u.volume=.8;u.rate=.9;u.pitch=1;
-    u.onend=next;u.onerror=()=>{if(tok===TTS.tok)next()};
+    if(!TTS.voice)ttsPick();
+    if(TTS.voice)u.voice=TTS.voice;                      // 找不到明確中文語音時，只指定 lang 讓瀏覽器自行挑選
+    u.lang=(TTS.voice&&TTS.voice.lang||'zh-TW').replace('_','-');
+    u.volume=.8;u.rate=.9;u.pitch=1;
+    u.onend=next;u.onerror=ev=>{console.warn('TTS error',ev&&ev.error);if(tok===TTS.tok)next()};
+    ttsKeep.push(u);
+    try{speechSynthesis.resume()}catch(e){}
     speechSynthesis.speak(u);
   };
-  TTS.timer=setTimeout(()=>{if(tok!==TTS.tok||state!=='story')return;TTS.speaking=true;musVol(.2);next()},500);
+  TTS.timer=setTimeout(()=>{if(tok!==TTS.tok||state!=='story')return;TTS.speaking=true;musVol(.2);next()},600);
 }
 const STORY_TEXT='相傳很久以前在後庄有夜婆精作亂，地方苦不堪言，萬丹媽出手後，夜婆精趁亂逃跑到現在的新庄仔，無奈夜婆精率領了太多山精野怪，新興宮上帝公也制服不了，只好請出萬丹媽再次趕跑夜婆精，這次夜婆精跑到了竹田頓物庄一帶作怪，只好第三次請出萬丹媽，這次總算徹底收服了夜婆精。從此竹田一帶的人也對萬丹媽敬佩萬分，一起加入了萬丹媽的三十六庄頭香境中。';
 const STORY_CPS=26;                       // 故事逐字顯示速度（字／秒），點一下可跳過
@@ -2351,7 +2362,7 @@ cv.addEventListener('pointerdown',e=>{
   if(p.x>=358&&p.y<40){muted=!muted;if(muted)ttsStop();return}
   if((state==='play'||state==='night')&&p.x>=322&&p.x<358&&p.y<40){togglePause();return}
   if(state==='title'){if(CFG.testButton&&inRect(p,TESTBTN)){startBonusTest();return}
-    if(!wasRunning){musStart();return}      // 瀏覽器需先互動才能出聲：第一次點擊先開啟標題音樂
+    if(!wasRunning&&!titleTapped){titleTapped=true;musStart();return}   // 只攔第一次；即使音訊無法啟動，第二次點擊一定能開始遊戲      // 瀏覽器需先互動才能出聲：第一次點擊先開啟標題音樂
     startGame();ptrs.set(e.pointerId,{x:p.x,y:p.y,dx:0,dy:0});return}
   if(state==='story'){
     if(storyPage===0){if(storyDone()){storyPage=1;storyT=0;ttsStop()}else storyT=1e4}
