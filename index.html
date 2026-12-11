@@ -49,7 +49,10 @@ const CFG={
   eggChance:.6, eggWindow:[8,48],                      // 隱藏彩蛋：紅豆餅出現機率與出現時間範圍(秒)
   pctPen:.12,                                         // 另外再扣目前分數的 12%（分數越高，漏接越痛）
   chainPen:5, chainMax:3, chainWindow:6,              // 連環爆：6 秒內連續漏接，每次多扣 5（最多 +15）
-  bossAt:50, bossHP:8, bossBonus:100         // 最後 10 秒 Boss：把炸彈往上撥砸中它
+  bossAt:50, bossHP:8, bossBonus:100,        // 最後 10 秒 Boss：把炸彈往上撥砸中它
+  perfectWindow:78, perfectBonus:15,         // 完美撥彈：炸彈距落地點此距離內成功撥開，額外加分
+  windFirst:[14,20], windEvery:[13,19],      // 狂風事件：首次與之後的間隔(秒)
+  windWarn:1.6, windDur:3.2, windForce:150   // 狂風預告、持續時間與水平推力
 };
 const W=400,H=700,BASE=588;   // BASE：廟宇地平線，下方是廟埕
 const cv=document.getElementById('c');
@@ -114,7 +117,9 @@ const sfx={
   bat(){tone(260,.2,'sawtooth',.04,-150)},
   egg(){[660,880,1100,1320].forEach((f,i)=>setTimeout(()=>tone(f,.14,'triangle',.08),i*90))},
   win(){[523,659,784,1047,1319].forEach((f,i)=>setTimeout(()=>tone(f,.3,'triangle',.12),i*150))},
-  lose(){[330,262,196,130].forEach((f,i)=>setTimeout(()=>tone(f,.4,'sawtooth',.09,-20),i*220))}
+  lose(){[330,262,196,130].forEach((f,i)=>setTimeout(()=>tone(f,.4,'sawtooth',.09,-20),i*220))},
+  perfect(){[880,1175,1568].forEach((f,i)=>setTimeout(()=>tone(f,.14,'triangle',.09),i*55))},
+  wind(){noise(.7,.16);tone(220,.7,'sine',.05,260)}
 };
 
 /* ====== 背景音樂：戰鼓＋低音＋嗩吶式旋律，速度隨階段加快 ====== */
@@ -642,7 +647,7 @@ const decor=[{x:60,y:232,dir:1,v:18,t:2},{x:140,y:266,dir:1,v:18,t:4},{x:330,y:2
 let decorBombs=[];
 let nextCharm=3.5,bgTimer=0.3;
 let shake=0,flash=0,glow=0,skyFlash=0,lastSlash=0;
-let stats={deflected:0,hit:0,knocked:0,charms:0,swept:0};
+let stats={deflected:0,hit:0,knocked:0,charms:0,swept:0,perfect:0};
 let lastHitT=-99,chain=0;
 /* 隱藏彩蛋：紅豆餅 */
 const CAKE=[
@@ -661,6 +666,8 @@ let cake=null,cakeG=null,eater=null;
 let bonusUnlocked=false,bonusPlayed=false;   // 紅豆餅彩蛋是否觸發／隱藏關卡是否已玩過
 let combo=0,maxCombo=0,annMsg=['',''],tip={t:0,text:''},seenTypes={};
 const boss={on:false,dead:false,dieT:0,x:-140,y:206,dir:1,hp:8,hit:0,nb:1.2};
+const wind={phase:'idle',dir:1,timer:0,nextAt:16};   // 狂風事件：idle／warn(預告)／active(吹襲)
+let shareCapture=false;                              // 分享截圖時暫時隱藏結算按鈕
 const TIPS={cl:'集束炸彈：會在空中分裂，趁早撥開！',hv:'重磅炸彈：要撥兩次！落地扣'+CFG.heavyPenalty,dv:'俯衝炸彈：急速俯衝！落地扣'+CFG.divePenalty};
 let best=0;try{best=+localStorage.getItem('mazuBest')||0}catch(e){}
 
@@ -670,11 +677,12 @@ function reset(){
   nextCharm=3.5;shake=0;flash=0;glow=0;
   Object.assign(planes[0],{x:200,dir:1,drop:0,on:true,nb:1});
   Object.assign(planes[1],{x:-80,dir:1,drop:0,on:false,nb:2});
-  stats={deflected:0,hit:0,knocked:0,charms:0,swept:0};
+  stats={deflected:0,hit:0,knocked:0,charms:0,swept:0,perfect:0};
   combo=0;maxCombo=0;tip.t=0;seenTypes={};lastHitT=-99;chain=0;
   egg.planned=Math.random()<CFG.eggChance;egg.done=false;egg.at=rand(CFG.eggWindow[0],CFG.eggWindow[1]);cake=null;cakeG=null;eater=null;
   Object.assign(boss,{on:false,dead:false,dieT:0,x:-140,dir:1,hp:CFG.bossHP,hit:0,nb:1.2});
   bonusUnlocked=false;bonusPlayed=false;loseNight=false;bats=[];rings=[];flashes=[];lp=null;nEnding=false;BTN.y=404;ns.caught=0;ns.timeout=0;ns.incomplete=0;
+  Object.assign(wind,{phase:'idle',dir:Math.random()<.5?-1:1,timer:0,nextAt:rand(CFG.windFirst[0],CFG.windFirst[1])});
 }
 function startGame(){ttsStop();reset();state='play';musStop();musStart()}
 function startBonusTest(){reset();bonusUnlocked=true;state='play';enterStory()}
@@ -790,14 +798,19 @@ function slash(x0,y0,x1,y1,dx,dy){
         sparks(b.x,b.y,['#fff','#ffb020'],10,200);
         floater(b.x,b.y-24,'再撥一次！','#ffd24a',20);sfx.clang();continue;
       }
-      // 往上或左右：彈飛成功
+      // 往上或左右：彈飛成功（近地時成功＝完美撥彈）
+      const perfect=b.vy>0&&(b.landY-b.y)<=CFG.perfectWindow;
       b.state='def';
       b.vx=ux*sp;b.vy=Math.min(uy*sp-120,-50);
       b.spin=(Math.random()<.5?-1:1)*rand(8,14);b.dt=(boss.on&&!boss.dead)?.85:.5;
       stats.deflected++;
-      gain(b.type==='hv'?CFG.heavyBonus:b.type==='cl'?CFG.clusterBonus:b.type==='dv'?CFG.diveBonus:CFG.deflectBonus,b.x,b.y-20);
-      sparks(b.x,b.y,['#fff','#ffe27a','#ffb020'],10,220);
-      sfx.deflect();
+      gain((b.type==='hv'?CFG.heavyBonus:b.type==='cl'?CFG.clusterBonus:b.type==='dv'?CFG.diveBonus:CFG.deflectBonus)+(perfect?CFG.perfectBonus:0),b.x,b.y-20);
+      sparks(b.x,b.y,['#fff','#ffe27a','#ffb020'],perfect?22:10,perfect?300:220);
+      if(perfect){
+        stats.perfect++;
+        floater(b.x,Math.max(70,b.y-52),'完美撥彈！','#ffe060',24);
+        sfx.perfect();
+      }else sfx.deflect();
     }else{
       // 往下撥：炸彈被打向地面，仍會造成損失
       b.noHit=true;b.knocked=true;
@@ -846,6 +859,23 @@ function finish(win){
     winSetup();
   }else{
     state='lose';score=0;cake=null;cakeG=null;eater=null;sfx.lose();
+  }
+}
+
+/* ====== 狂風事件：先預告風向，再短時間吹偏炸彈軌跡 ====== */
+function updateWind(dt){
+  if(boss.on&&!boss.dead){wind.phase='idle';return}          // Boss 階段不再起風，避免不公平
+  if(wind.phase==='idle'){
+    if(t>=wind.nextAt&&t<44){
+      wind.phase='warn';wind.timer=CFG.windWarn;wind.dir=Math.random()<.5?-1:1;
+      sfx.wind();
+    }
+  }else if(wind.phase==='warn'){
+    wind.timer-=dt;
+    if(wind.timer<=0){wind.phase='active';wind.timer=CFG.windDur;sfx.wind()}
+  }else{
+    wind.timer-=dt;
+    if(wind.timer<=0){wind.phase='idle';wind.nextAt=t+rand(CFG.windEvery[0],CFG.windEvery[1])}
   }
 }
 
@@ -909,7 +939,7 @@ function update(dt){
   }
   tip.t=Math.max(0,tip.t-dt);
   if(state==='play'){
-    t+=dt;
+    t+=dt;updateWind(dt);
     if(!boss.on&&!boss.dead&&t>=CFG.bossAt){
       boss.on=true;boss.x=-140;boss.dir=1;boss.y=206;boss.hp=CFG.bossHP;boss.nb=1.4;
       planes[1].on=false;
@@ -964,6 +994,7 @@ function update(dt){
     if(b.state==='fall'){
       if(b.type==='dv'&&b.dvGo&&!b.knocked)b.vy=Math.min(b.vy+900*dt,640*b.sf);
       else if(!(b.type==='dv'&&b.dvT>0&&!b.dvGo))b.vy=Math.min(b.vy+g*b.sf*dt,(b.knocked?560:maxV)*b.sf);
+      if(wind.phase==='active'&&state==='play')b.vx=clamp(b.vx+wind.dir*CFG.windForce*dt,-280,280);
       b.x+=b.vx*dt;b.y+=b.vy*dt;
       b.vx*=Math.pow(.6,dt);
       if(b.x<10){b.x=10;b.vx=Math.abs(b.vx)}
@@ -1224,6 +1255,12 @@ function drawBomb(b){
   if(b.state==='fall'&&b.y>b.landY-240&&Math.floor(clock*8)%2){
     R('#ff3b2a',b.x-8*b.s,b.landY+3,16*b.s,3);
   }
+  if(b.state==='fall'&&b.vy>0&&(b.landY-b.y)<=CFG.perfectWindow){
+    const pr=30*b.s+Math.sin(clock*14)*3;
+    ctx.strokeStyle='rgba(255,224,96,.95)';ctx.lineWidth=3;
+    ctx.beginPath();ctx.arc(b.x,b.y,pr,0,6.283);ctx.stroke();
+    R('#ffe060',b.x-14*b.s,b.landY+3,28*b.s,3);
+  }
 }
 function drawCharm(c){
   const gl=ctx.createRadialGradient(c.x,c.y,2,c.x,c.y,36);
@@ -1352,6 +1389,20 @@ function drawHud(){
     txt('連擊 '+combo,12,64,17,m>1?'#ffd24a':'#fff3c0','left');
     if(m>1)txt('×'+m,12+(combo>=10?78:68),64,24,'#ff9a3a','left','#3a0a0a',5);
   }
+  if(stats.perfect>0&&state==='play')txt('完美撥彈 '+stats.perfect,12,88,15,'#ffe060','left','#1a0606',4);
+  if(state==='play'&&wind.phase!=='idle'){
+    const arrow=wind.dir>0?'→→→':'←←←';
+    R(wind.phase==='warn'?'rgba(120,60,0,.72)':'rgba(20,70,110,.78)',92,96,216,34);
+    txt((wind.phase==='warn'?'狂風將至 ':'狂風中！')+arrow,200,114,19,'#fff','center','#1a0606',4);
+    if(wind.phase==='active'){
+      ctx.strokeStyle='rgba(200,235,255,.55)';ctx.lineWidth=3;ctx.lineCap='round';
+      for(let i=0;i<9;i++){
+        const yy=150+i*52,span=460,xx=((clock*430+i*97)%span+span)%span-30;
+        const x0=wind.dir>0?xx:400-xx;
+        ctx.beginPath();ctx.moveTo(x0,yy);ctx.lineTo(x0+wind.dir*54,yy);ctx.stroke();
+      }
+    }
+  }
   if(boss.on){
     const k=clamp(boss.hp/CFG.bossHP,0,1);
     txt('BOSS',150,66,13,'#ff8a6a','center','#1a0606',4);
@@ -1369,6 +1420,68 @@ function drawHud(){
   }
 }
 const BTN={x:110,y:404,w:180,h:42};
+const REPLAYBTN={x:45,y:500,w:145,h:44},SHAREBTN={x:210,y:500,w:145,h:44};
+function layoutSettlementButtons(){
+  const y=(state==='win'&&bonusPlayed)?522:500;
+  REPLAYBTN.y=y;SHAREBTN.y=y;
+}
+function drawSettlementButtons(replayLabel){
+  if(shareCapture)return;
+  layoutSettlementButtons();
+  button(replayLabel,REPLAYBTN);
+  R('#0d2b52',SHAREBTN.x-4,SHAREBTN.y-4,SHAREBTN.w+8,SHAREBTN.h+8);
+  R('#1877f2',SHAREBTN.x,SHAREBTN.y,SHAREBTN.w,SHAREBTN.h);
+  R('#0f5fc4',SHAREBTN.x,SHAREBTN.y+SHAREBTN.h-6,SHAREBTN.w,6);
+  txt('分享到 FB',SHAREBTN.x+SHAREBTN.w/2,SHAREBTN.y+SHAREBTN.h/2-2,20,'#fff','center',null);
+}
+function challengeGoals(){
+  return bonusPlayed?[
+    {label:'完美撥彈 5 次',now:stats.perfect,goal:5},
+    {label:'最高連擊 20',now:maxCombo,goal:20},
+    {label:'圈住夜婆精 25 隻',now:ns.caught,goal:25},
+    {label:'收服巨蝠',now:nbDead?1:0,goal:1}
+  ]:[
+    {label:'完美撥彈 5 次',now:stats.perfect,goal:5},
+    {label:'最高連擊 20',now:maxCombo,goal:20},
+    {label:'護身符落地 5 張',now:stats.charms,goal:5},
+    {label:'擊落 Boss',now:boss.dead?1:0,goal:1}
+  ];
+}
+function drawChallenges(y,gap){
+  gap=gap||22;
+  txt('挑戰目標',200,y,15,'#ffd24a','center','#1a0606',4);
+  challengeGoals().forEach((g,i)=>{
+    const done=g.now>=g.goal;
+    txt((done?'✓ ':'○ ')+g.label+'　'+Math.min(g.now,g.goal)+' / '+g.goal,200,y+gap*(i+1),14,done?'#8dff9a':'#e8dcc0','center','#1a0606',4);
+  });
+}
+const GAME_URL='https://yake2434.github.io/bombmazu/';
+function shareResult(){
+  const goals=challengeGoals(),done=goals.filter(g=>g.now>=g.goal).length;
+  const head=state==='win'?'我在《媽祖接炸彈》守住萬丹了！':'我在《媽祖接炸彈》挑戰護境！';
+  const text=head+'最終分數 '+score+'，完美撥彈 '+stats.perfect+' 次，最高連擊 '+maxCombo+'，完成挑戰目標 '+done+' / '+goals.length+'。一起來守護萬丹！';
+  shareCapture=true;draw();
+  const finish=()=>{shareCapture=false;draw()};
+  const fallback=blob=>{
+    if(blob){
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download='mazu-result.png';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+    }
+    window.open('https://www.facebook.com/sharer/sharer.php?u='+encodeURIComponent(GAME_URL)+'&quote='+encodeURIComponent(text),'_blank','noopener,noreferrer');
+    floater(200,470,'結算圖已下載，請在 FB 貼文附上','#ffe9b0',15);
+  };
+  if(!cv.toBlob){finish();fallback(null);return}
+  cv.toBlob(blob=>{
+    finish();
+    if(!blob){fallback(null);return}
+    const file=new File([blob],'mazu-result.png',{type:'image/png'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      navigator.share({title:'媽祖接炸彈｜萬丹萬惠宮護境傳說',text,url:GAME_URL,files:[file]})
+        .catch(err=>{if(!err||err.name!=='AbortError')fallback(blob)});
+    }else fallback(blob);
+  },'image/png');
+}
 const TESTBTN={x:105,y:610,w:190,h:34};
 function inRect(p,b){return p.x>=b.x-10&&p.x<=b.x+b.w+10&&p.y>=b.y-10&&p.y<=b.y+b.h+10}
 function button(label,b){
@@ -1403,12 +1516,14 @@ function drawTitle(){
     ['bomb','用手指把炸彈往上或左右撥開'],
     ['bomb','炸彈落地扣'+CFG.bombPenalty+'分(歸0遊戲即失敗)'],
     ['charm','護身符落地加'+CFG.charmBonus+'分，別揮走!'],
+    ['wind','狂風先看風向；近地撥彈有完美加分'],
     ['clock','遊戲時間'+CFG.duration+'秒']
   ];
   for(let i=0;i<L.length;i++){
-    const y=350+i*40;
+    const y=338+i*37;
     if(L[i][0]==='bomb'){ctx.save();ctx.translate(66,y);ctx.scale(.58,.58);spr(BOMB,PAL_B,-14,-25,2);ctx.restore()}
     else if(L[i][0]==='charm')spr(CHARM,PAL_C,54,y-15,2.4);
+    else if(L[i][0]==='wind'){txt('≋',66,y,26,'#8fd0ff','center','#1a0606',4)}
     else{R('#ffd24a',54,y-12,24,24);R('#2b0f0a',56,y-10,20,20);R('#ffd24a',65,y-7,2,8);R('#ffd24a',65,y,6,2)}
     txt(L[i][1],96,y,15,'#fff3d0','left','#1a0606',4);
   }
@@ -1483,20 +1598,21 @@ function calcStars(){
 function drawWinPanel(){
   const e=endT;
   if(e<=2)return;
-  const oy=bonusPlayed?30:0;
-  panel(50,262+oy,300,192);
+  const oy=bonusPlayed?14:0;
+  panel(50,238+oy,300,252);
   const stars=calcStars();
   const names=['驚險過關','平安護境','神蹟顯靈','護境傳奇','神威無雙'];
   let st='';for(let i=0;i<5;i++)st+=i<stars?'★':'☆';
-  txt(st,200,284+oy,26,'#ffd24a','center','#1a0606',5);
-  txt(names[stars-1]+(boss.dead?'　★ 擊落 Boss':'')+(nbDead?'　★ 收服巨蝠':''),200,306+oy,14,'#fff3d0','center','#1a0606',4);
-  txt('最終分數　'+score,200,334+oy,26,'#fff','center','#7a1010',6);
-  txt(bonusPlayed?'彈開 '+stats.deflected+' 顆　夜婆精 '+ns.caught+' 隻　連擊 '+maxCombo:'彈開 '+stats.deflected+' 顆　護身符 '+stats.charms+' 張　最高連擊 '+maxCombo,200,360+oy,14,'#ffe9b0','center','#1a0606',4);
-  txt('最高紀錄　'+best+(score>=best?'（新紀錄！）':''),200,382+oy,14,'#ffd24a','center','#1a0606',4);
-  button('再玩一次');
+  txt(st,200,260+oy,26,'#ffd24a','center','#1a0606',5);
+  txt(names[stars-1]+(boss.dead?'　★ 擊落 Boss':'')+(nbDead?'　★ 收服巨蝠':''),200,282+oy,14,'#fff3d0','center','#1a0606',4);
+  txt('最終分數　'+score,200,308+oy,26,'#fff','center','#7a1010',6);
+  txt(bonusPlayed?'彈開 '+stats.deflected+' 顆　夜婆精 '+ns.caught+' 隻　連擊 '+maxCombo:'彈開 '+stats.deflected+' 顆　護身符 '+stats.charms+' 張　最高連擊 '+maxCombo,200,334+oy,14,'#ffe9b0','center','#1a0606',4);
+  txt('最高紀錄　'+best+(score>=best?'（新紀錄！）':''),200,356+oy,14,'#ffd24a','center','#1a0606',4);
+  drawChallenges(382+oy,22);
+  drawSettlementButtons('再玩一次');
   if(bonusPlayed){
-    txt('萬丹、竹田三十六庄大境主，',200,516,18,'#fff3d0','center','#1a0606',5);
-    txt('萬丹萬惠宮萬丹媽!',200,544,20,'#ffd24a','center','#1a0606',5);
+    txt('萬丹、竹田三十六庄大境主，',200,584,17,'#fff3d0','center','#1a0606',5);
+    txt('萬丹萬惠宮萬丹媽!',200,610,19,'#ffd24a','center','#1a0606',5);
   }
   drawLinks();
 }
@@ -1508,14 +1624,15 @@ function drawLose(){
     txt('媽祖來不及接住了…',200,158,18,'#ffd9a0','center','#1a0606',5);
   }
   if(e>1.8){
-    panel(50,190,300,264);
-    txt('撐過　'+Math.floor(t)+' 秒',200,224,24,'#fff','center','#7a1010',6);
-    txt('彈開炸彈　'+stats.deflected+' 顆',200,266,15,'#ffe9b0','center','#1a0606',4);
-    txt('漏接炸彈　'+stats.hit+' 顆　被撥下 '+stats.knocked+' 顆',200,292,15,'#ffe9b0','center','#1a0606',4);
-    txt('護身符 '+stats.charms+' 張　最高連擊 '+maxCombo,200,318,15,'#ffe9b0','center','#1a0606',4);
-    txt('最高紀錄　'+best,200,348,15,'#ffd24a','center','#1a0606',4);
-    txt('下次一定能守住萬丹！',200,376,14,'#ffd9a0','center','#1a0606',4);
-    button('再試一次');
+    panel(50,182,300,308);
+    txt('撐過　'+Math.floor(t)+' 秒',200,216,24,'#fff','center','#7a1010',6);
+    txt('彈開炸彈　'+stats.deflected+' 顆',200,248,15,'#ffe9b0','center','#1a0606',4);
+    txt('漏接炸彈　'+stats.hit+' 顆　被撥下 '+stats.knocked+' 顆',200,272,15,'#ffe9b0','center','#1a0606',4);
+    txt('護身符 '+stats.charms+' 張　最高連擊 '+maxCombo,200,296,15,'#ffe9b0','center','#1a0606',4);
+    txt('最高紀錄　'+best,200,320,15,'#ffd24a','center','#1a0606',4);
+    txt('下次一定能守住萬丹！',200,344,14,'#ffd9a0','center','#1a0606',4);
+    drawChallenges(368,22);
+    drawSettlementButtons('再試一次');
   }
   if(e>1.8)drawLinks();
 }
@@ -1962,11 +2079,12 @@ function drawNightLose(){
     }
   }
   if(e>1.2){
-    panel(50,300,300,160);
-    txt('最終分數　0',200,334,26,'#fff','center','#7a1010',6);
-    txt('圈住夜婆精 '+ns.caught+' 隻　彈開炸彈 '+stats.deflected+' 顆',200,362,14,'#ffe9b0','center','#1a0606',4);
-    txt('最高紀錄　'+best,200,384,14,'#ffd24a','center','#1a0606',4);
-    button('再試一次');
+    panel(50,292,300,198);
+    txt('最終分數　0',200,326,26,'#fff','center','#7a1010',6);
+    txt('圈住夜婆精 '+ns.caught+' 隻　彈開炸彈 '+stats.deflected+' 顆',200,354,14,'#ffe9b0','center','#1a0606',4);
+    txt('最高紀錄　'+best,200,378,14,'#ffd24a','center','#1a0606',4);
+    drawChallenges(400,20);
+    drawSettlementButtons('再試一次');
   }
   if(e>1.8)drawLinks();
 }
@@ -2370,7 +2488,11 @@ cv.addEventListener('pointerdown',e=>{
     return;
   }
   if(state==='win'||state==='lose'){
-    if(endT>(state==='win'?2.2:1.9)&&inRect(p,BTN))startGame();
+    layoutSettlementButtons();
+    if(endT>(state==='win'?2.2:1.9)){
+      if(inRect(p,SHAREBTN))shareResult();
+      else if(inRect(p,REPLAYBTN))startGame();
+    }
     return;
   }
   if(paused){
@@ -2401,7 +2523,10 @@ cv.addEventListener('pointerup',e=>{
   if(L&&L===linkDown){try{window.open(L.url,'_blank','noopener,noreferrer')}catch(_){}}
   linkDown=null;
 });
-cv.addEventListener('pointermove',e=>{cv.style.cursor=linkAt(pos(e))?'pointer':''});
+cv.addEventListener('pointermove',e=>{
+  const p=pos(e);layoutSettlementButtons();
+  cv.style.cursor=(linkAt(p)||((state==='win'||state==='lose')&&(inRect(p,SHAREBTN)||inRect(p,REPLAYBTN))))?'pointer':'';
+});
 cv.addEventListener('pointerleave',()=>{cv.style.cursor=''});
 cv.addEventListener('pointercancel',e=>{endPtr(e);if(lp&&lp.id===e.pointerId)lp=null});
 cv.addEventListener('contextmenu',e=>e.preventDefault());
